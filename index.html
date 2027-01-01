@@ -962,6 +962,45 @@ if (utm) { try { sessionStorage.setItem('utm_source', utm); } catch (e) {} }
 let savedUtm = utm; try { savedUtm = utm || sessionStorage.getItem('utm_source') || ''; } catch (e) {}
 if (savedUtm) $('#sourceField').hidden = true;
 
+// ===== 방문자 행동 기록 (광고별 방문→행동 흐름). 개인정보(이름·연락처·IP)는 보내지 않음 =====
+// 보내는 값: 이벤트 이름, 유입 경로(utm_source, 없으면 direct), 기기(mobile/pc). 시각은 Apps Script가 받은 시각으로 기록.
+// sendBeacon: 페이지 속도·전화 연결을 기다리게 하지 않음. 같은 방문(탭)에서 같은 이벤트는 1번만.
+const track = (() => {
+  const ua = navigator.userAgent || '';
+  // 검색·광고 검수 크롤러, 링크 미리보기, 자동화·속도 측정 도구는 기록하지 않음
+  // (네이버·카카오 앱 안의 실제 사용자 브라우저는 기록함: 'NAVER(inapp', 'KAKAOTALK'만으로는 거르지 않음)
+  const BOT = /bot\b|bot\/|crawl|spider|slurp|Yeti|Daumoa|kakaotalk-scrap|facebookexternalhit|Bingpreview|Preview|Headless|Lighthouse|PageSpeed|PTST|GTmetrix|Google-InspectionTool|APIs-Google|Mediapartners|AdsBot|prerender|python|curl|wget|okhttp|axios|node-fetch|Go-http|Java\//i;
+  const skip = navigator.webdriver === true || BOT.test(ua);
+  const device = /Mobi|Android|iPhone|iPad|iPod/i.test(ua) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(ua)) ? 'mobile' : 'pc';
+  const sent = new Set();
+  return name => {
+    if (skip || sent.has(name)) return;
+    sent.add(name);
+    try { const k = 'ev_' + name; if (sessionStorage.getItem(k)) return; sessionStorage.setItem(k, '1'); } catch (e) {}
+    const body = JSON.stringify({ type: 'event', event: name, source: savedUtm || 'direct', device });
+    try { if (navigator.sendBeacon && navigator.sendBeacon(APPS_SCRIPT_URL, body)) return; } catch (e) {}
+    try { fetch(APPS_SCRIPT_URL, { method: 'POST', mode: 'no-cors', keepalive: true, headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body }).catch(() => {}); } catch (e) {}
+  };
+})();
+// 1) 방문: 화면이 실제로 보일 때(미리 불러오기 제외), 페이지 그리기가 끝난 뒤 보냄
+(() => {
+  const go = () => setTimeout(() => track('visit'), 1500);
+  if (document.visibilityState === 'visible') go();
+  else document.addEventListener('visibilitychange', function f() { if (document.visibilityState === 'visible') { document.removeEventListener('visibilitychange', f); go(); } });
+})();
+// 2) 영상 구역이 보임 · 4) 예약 폼 구역 도달
+const seeOnce = (el, name, threshold) => { if (!el) return; const o = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { o.disconnect(); track(name); } }, { threshold }); o.observe(el); };
+seeOnce($('#k2'), 'video_view', 0.35);
+seeOnce($('#bookCard'), 'book_view', 0.3);
+// 3) 전화 버튼 (상단·본문·하단·휴대폰 하단 바 모두). 전화 연결은 막지 않음
+document.addEventListener('click', e => { if (e.target.closest && e.target.closest('a[href^="tel:"]')) track('tel_click'); }, true);
+// 5) 예약 폼 입력 시작: 폼 안의 날짜·시간·입력 칸을 처음 누르거나 입력할 때
+(() => {
+  const f = $('#bookCard'); if (!f) return;
+  const start = e => { if (e.type !== 'click' || (e.target.closest && e.target.closest('button,input,select,textarea,label'))) { if (!(e.target.closest && e.target.closest('a[href^="tel:"]'))) track('form_start'); } };
+  'click input change'.split(' ').forEach(t => f.addEventListener(t, start, true));
+})();
+
 // ===== 3단계 방문예약 =====
 const pad2 = n => String(n).padStart(2, '0');
 const ymd = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
